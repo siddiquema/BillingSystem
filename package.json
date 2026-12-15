@@ -1,0 +1,10 @@
+{
+  "name": "universal-exports-billing",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prototype billing system for Universal Exports (estimates, invoices, GST, reports) on Firebase",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/tax.test.mjs"
+  }
+}
