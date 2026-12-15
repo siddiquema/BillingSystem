@@ -234,6 +234,15 @@ label.inline input { width: auto; }
 .bill-scroll { overflow: auto; max-height: 62vh; background: #e2e8f0; padding: 12px; border-radius: 10px; -webkit-overflow-scrolling: touch; }
 .bill-scroll .bill-print { width: max-content; margin: 0 auto; }
 
+/* Backup and restore */
+.restore-report { margin: 12px 0; }
+.restore-report table { margin: 10px 0; }
+.verify-ok { background: #dcfce7; color: #166534; padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; }
+.verify-bad { background: #fee2e2; color: #991b1b; padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; }
+.verify-bad ul { margin: 6px 0 0 18px; padding: 0; }
+.restore-mode { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+.restore-mode legend { padding: 0 6px; }
+
 /* Login / setup */
 .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; background: linear-gradient(160deg, #1e3a8a, #1d4ed8 55%, #3b82f6); }
 .auth-card { background: #fff; border-radius: 16px; padding: 28px; width: min(400px, 100%); box-shadow: 0 20px 60px rgba(0,0,0,.25); }

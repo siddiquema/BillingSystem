@@ -1,8 +1,9 @@
 // Business profile used on every bill, plus tax and numbering defaults.
 import * as db from '../db.js';
 import { STATES } from '../lib/tax.js';
+import { buildBackup, verifyBackup } from '../lib/backup.js';
 import { esc } from '../lib/format.js';
-import { toast, errorText, setBusy, $ } from '../ui.js';
+import { toast, errorText, setBusy, confirmBox, $ } from '../ui.js';
 import { configured } from '../firebase.js';
 import { firebaseConfig } from '../firebase-config.js';
 
@@ -50,8 +51,21 @@ export async function render(root) {
 
       <section class="card">
         <h3>Backup</h3>
-        <p class="muted small">Downloads every client, product or service, bill, estimate, setting and bill counter as one JSON file. It contains customer details, so store it safely.</p>
+        <p class="muted small">Downloads every client, product or service, bill, estimate, setting and bill counter as one JSON file with a checksum. It contains customer details, so store it safely.</p>
         <button type="button" class="btn btn-secondary" id="backup">Download full backup</button>
+      </section>
+
+      <section class="card" id="restore-card">
+        <h3>Restore from backup</h3>
+        <p class="muted small">Choose a backup file. It is checked first (checksum, record ids, bill numbers and totals). Nothing is written until you confirm. Records keep their original ids, so restoring the same file twice does not duplicate anything.</p>
+        <input type="file" id="restore-file" accept="application/json,.json">
+        <div id="restore-report" class="restore-report"></div>
+        <fieldset class="restore-mode" id="restore-mode" hidden>
+          <legend class="small">Records that already exist in the database</legend>
+          <label class="check"><input type="radio" name="mode" value="skip" checked> Skip them (recommended)</label>
+          <label class="check"><input type="radio" name="mode" value="overwrite"> Overwrite them with the backup copy</label>
+        </fieldset>
+        <div class="actions-bar"><button type="button" class="btn btn-primary" id="restore-go" disabled>Restore this backup</button></div>
       </section>
 
       <div class="actions-bar"><button class="btn btn-primary" type="submit">Save settings</button></div>
@@ -62,8 +76,8 @@ export async function render(root) {
     setBusy(btn, true, 'Preparing…');
     try {
       const data = await db.exportAll();
-      // Firestore timestamps become ISO text so the file is plain JSON.
-      const json = JSON.stringify(data, (k, v) => (v && typeof v.toDate === 'function' ? v.toDate().toISOString() : v), 2);
+      const backup = await buildBackup(data);
+      const json = JSON.stringify(backup, null, 2);
       const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
       const a = document.createElement('a');
       a.href = url;
@@ -77,6 +91,81 @@ export async function render(root) {
       toast(errorText(err), 'error');
     } finally {
       setBusy(btn, false);
+    }
+  });
+
+  // ----- Restore: pick file -> verify -> preview -> confirm -> write -----
+  let pending = null; // { data, verification } for the chosen file
+  const report = $('#restore-report', root);
+  const goBtn = $('#restore-go', root);
+  const modeBox = $('#restore-mode', root);
+
+  const showPreview = async () => {
+    if (!pending) return;
+    const overwrite = root.querySelector('input[name=mode]:checked').value === 'overwrite';
+    const v = pending.verification;
+    if (!v.ok) {
+      // A failed file is never previewed or written: show only the reasons.
+      report.innerHTML = `<div class="verify-bad"><strong>Not restored. The file failed verification:</strong><ul>${v.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+      modeBox.hidden = true;
+      goBtn.disabled = true;
+      return;
+    }
+    const preview = await db.restoreBackup(pending.data, { overwrite, dryRun: true });
+    const rows = ['clients', 'items', 'documents', 'counters'].map((c) => `
+      <tr><td>${c}</td><td class="num">${v.counts[c] ?? 0}</td><td class="num">${preview.written[c]}</td><td class="num">${preview.skipped[c] || 0}</td></tr>`).join('');
+    const errs = v.errors.length
+      ? `<div class="verify-bad"><strong>Not restored. The file failed verification:</strong><ul>${v.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`
+      : `<div class="verify-ok"><strong>Verified.</strong> Checksum, record ids, bill numbers and totals all check out.</div>`;
+    const warn = v.warnings.map((w) => `<div class="small muted">Note: ${esc(w)}</div>`).join('');
+    const skippedNums = preview.skippedNumbers.length
+      ? `<div class="verify-bad small">These bills were skipped because their number is already used by a different bill: ${preview.skippedNumbers.map(esc).join(', ')}</div>` : '';
+    report.innerHTML = `
+      ${errs}${warn}
+      <table class="table small"><thead><tr><th>Records</th><th class="num">In file</th><th class="num">Will write</th><th class="num">Skip</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="small">Business settings: ${preview.settings === 'restored' ? 'will be restored from the file' : 'your current settings are kept'}</div>
+      ${skippedNums}`;
+    modeBox.hidden = false;
+    goBtn.disabled = !v.ok;
+    pending.overwrite = overwrite;
+  };
+
+  $('#restore-file', root).addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    pending = null;
+    goBtn.disabled = true;
+    modeBox.hidden = true;
+    report.innerHTML = '';
+    if (!file) return;
+    report.innerHTML = '<div class="muted small">Checking file…</div>';
+    try {
+      const text = await file.text();
+      let obj;
+      try { obj = JSON.parse(text); } catch { report.innerHTML = '<div class="verify-bad">This file is not valid JSON, so it cannot be a backup.</div>'; return; }
+      const verification = await verifyBackup(obj);
+      pending = { data: obj, verification };
+      await showPreview();
+    } catch (err) {
+      report.innerHTML = `<div class="verify-bad">${esc(errorText(err))}</div>`;
+    }
+  });
+
+  root.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', showPreview));
+
+  goBtn.addEventListener('click', async () => {
+    if (!pending || !pending.verification.ok) return;
+    const mode = pending.overwrite ? 'overwrite existing records with the backup copy' : 'skip records that already exist';
+    const what = `${pending.data.documents.length} documents and ${pending.data.clients.length} clients`;
+    if (!await confirmBox(`Restore ${what}? Mode: ${mode}. This writes to your live database.`, 'Restore now')) return;
+    setBusy(goBtn, true, 'Restoring…');
+    try {
+      const r = await db.restoreBackup(pending.data, { overwrite: pending.overwrite });
+      const total = Object.values(r.written).reduce((a, b) => a + b, 0);
+      toast(`Restore complete: ${total} records written${r.skippedNumbers.length ? `, ${r.skippedNumbers.length} bill(s) skipped` : ''}.`);
+      render(root);
+    } catch (err) {
+      toast(errorText(err), 'error');
+      setBusy(goBtn, false);
     }
   });
 

@@ -4,7 +4,7 @@
 //   counters/{type}_{FY}        - running numbers for bills and estimates
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, deleteDoc,
-  runTransaction, serverTimestamp,
+  runTransaction, serverTimestamp, writeBatch, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { db } from './firebase.js';
 
@@ -72,14 +72,12 @@ export async function saveSettings(data) {
   await setDoc(doc(db, 'settings', 'business'), { ...data, updatedAt: serverTimestamp() }, { merge: true });
 }
 
-/** Everything in the database as one plain object (used for the backup file). */
+/** Everything in the database as plain JSON-safe data (timestamps become ISO text). */
 export async function exportAll() {
   const [settings, clients, items, documents, counters] = await Promise.all([
     getSettings(), list('clients'), list('items'), list('documents'), list('counters'),
   ]);
-  return {
-    app: 'Universal Exports Billing',
-    backupVersion: 1,
+  const out = {
     exportedAt: new Date().toISOString(),
     settings,
     clients,
@@ -87,4 +85,78 @@ export async function exportAll() {
     documents,
     counters,
   };
+  return JSON.parse(JSON.stringify(out, (k, v) => (v && typeof v.toDate === 'function' ? v.toDate().toISOString() : v)));
+}
+
+const TIME_KEYS = ['createdAt', 'updatedAt'];
+function toFirestore(fields) {
+  const out = { ...fields };
+  for (const k of TIME_KEYS) {
+    if (typeof out[k] === 'string' && !Number.isNaN(Date.parse(out[k]))) out[k] = Timestamp.fromDate(new Date(out[k]));
+  }
+  return out;
+}
+
+/**
+ * Restore a verified backup. Records keep their original ids, so nothing is duplicated.
+ *  - overwrite false (default): records that already exist are left alone.
+ *  - a bill whose number is already used by a different record is skipped and reported.
+ *  - bill counters only move forward, so a restored number is never handed out again.
+ *  - dryRun true: returns the same report without writing anything (used for the preview).
+ */
+export async function restoreBackup(data, { overwrite = false, dryRun = false } = {}) {
+  const result = {
+    written: { clients: 0, items: 0, documents: 0, counters: 0 },
+    skipped: { clients: 0, items: 0, documents: 0, counters: 0 },
+    skippedNumbers: [],
+    settings: 'kept',
+  };
+  const existingIds = {};
+  for (const c of ['clients', 'items', 'documents']) {
+    existingIds[c] = new Set((await list(c)).map((r) => r.id));
+  }
+  const existingDocs = await list('documents');
+  const numberOwner = {};
+  for (const d of existingDocs) if (d.number) numberOwner[`${d.docType}|${d.number}`] = d.id;
+  const existingCounters = Object.fromEntries((await list('counters')).map((c) => [c.id, c.next || 0]));
+
+  const ops = [];
+  for (const c of ['clients', 'items', 'documents']) {
+    for (const rec of data[c]) {
+      if (existingIds[c].has(rec.id) && !overwrite) {
+        result.skipped[c]++;
+        continue;
+      }
+      if (c === 'documents' && rec.number) {
+        const owner = numberOwner[`${rec.docType}|${rec.number}`];
+        if (owner && owner !== rec.id) {
+          result.skipped.documents++;
+          result.skippedNumbers.push(rec.number);
+          continue;
+        }
+      }
+      const { id, ...fields } = rec;
+      ops.push({ ref: doc(db, c, id), data: toFirestore(fields) });
+      result.written[c]++;
+    }
+  }
+  for (const k of data.counters) {
+    const next = Math.max(existingCounters[k.id] || 0, k.next);
+    ops.push({ ref: doc(db, 'counters', k.id), data: { next } });
+    result.written.counters++;
+  }
+  const settingsSnap = await getDoc(doc(db, 'settings', 'business'));
+  if (overwrite || !settingsSnap.exists()) {
+    ops.push({ ref: doc(db, 'settings', 'business'), data: toFirestore(data.settings) });
+    result.settings = 'restored';
+  }
+
+  if (!dryRun) {
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + 400)) batch.set(op.ref, op.data);
+      await batch.commit();
+    }
+  }
+  return result;
 }
