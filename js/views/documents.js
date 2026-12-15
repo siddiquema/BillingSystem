@@ -377,6 +377,19 @@ export async function renderEditor(root, { type, id }) {
     const i = Number(tr.dataset.i);
     const f = e.target.dataset.f;
     if (!f) return;
+    if (f === 'type') {
+      // A discount, buyback or refund reduces the taxable value of what it refers to,
+      // so it takes the GST rate of the last sale line (the user can still change it).
+      const reduces = (LINE_TYPES[e.target.value]?.sign ?? 1) < 0;
+      const wasReduces = (LINE_TYPES[state.lines[i].type]?.sign ?? 1) < 0;
+      state.lines[i].type = e.target.value;
+      if (reduces && !wasReduces) {
+        const ref = state.lines.filter((l, j) => j !== i && (LINE_TYPES[l.type]?.sign ?? 1) > 0).pop();
+        if (ref) state.lines[i].taxRate = Number(ref.taxRate) || 0;
+      }
+      drawLines();
+      return;
+    }
     state.lines[i][f] = f === 'taxRate' ? Number(e.target.value) : e.target.value;
     recalc();
   });
