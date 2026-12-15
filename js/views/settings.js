@@ -48,8 +48,37 @@ export async function render(root) {
         <p class="small">Firebase project: <strong>${configured ? esc(firebaseConfig.projectId) : 'not connected'}</strong></p>
       </section>
 
+      <section class="card">
+        <h3>Backup</h3>
+        <p class="muted small">Downloads every client, product or service, bill, estimate, setting and bill counter as one JSON file. It contains customer details, so store it safely.</p>
+        <button type="button" class="btn btn-secondary" id="backup">Download full backup</button>
+      </section>
+
       <div class="actions-bar"><button class="btn btn-primary" type="submit">Save settings</button></div>
     </form>`;
+
+  $('#backup', root).addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    setBusy(btn, true, 'Preparing…');
+    try {
+      const data = await db.exportAll();
+      // Firestore timestamps become ISO text so the file is plain JSON.
+      const json = JSON.stringify(data, (k, v) => (v && typeof v.toDate === 'function' ? v.toDate().toISOString() : v), 2);
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `universal-exports-backup-${new Date().toLocaleDateString('en-CA')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast(`Backup downloaded: ${data.documents.length} documents, ${data.clients.length} clients`);
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      setBusy(btn, false);
+    }
+  });
 
   $('#f', root).addEventListener('submit', async (e) => {
     e.preventDefault();

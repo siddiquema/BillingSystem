@@ -71,3 +71,20 @@ export async function getSettings() {
 export async function saveSettings(data) {
   await setDoc(doc(db, 'settings', 'business'), { ...data, updatedAt: serverTimestamp() }, { merge: true });
 }
+
+/** Everything in the database as one plain object (used for the backup file). */
+export async function exportAll() {
+  const [settings, clients, items, documents, counters] = await Promise.all([
+    getSettings(), list('clients'), list('items'), list('documents'), list('counters'),
+  ]);
+  return {
+    app: 'Universal Exports Billing',
+    backupVersion: 1,
+    exportedAt: new Date().toISOString(),
+    settings,
+    clients,
+    items,
+    documents,
+    counters,
+  };
+}
