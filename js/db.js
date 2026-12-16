@@ -38,6 +38,7 @@ export const DEFAULT_SETTINGS = {
   invoicePrefix: 'INV',
   estimatePrefix: 'EST',
   defaultTaxMode: 'auto',
+  nonTaxBusiness: false, // true = bills and estimates never show or charge GST
   defaultInclusive: false,
   defaultRoundOff: true,
   note: 'Thank you for your business!',

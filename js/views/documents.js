@@ -129,7 +129,7 @@ function blankDoc(docType, settings) {
     date: todayISO(),
     dueDate: addDays(todayISO(), docType === 'invoice' ? 15 : 30),
     client: { clientId: '', name: '', phone: '', email: '', gstin: '', address: '', stateCode: '' },
-    taxMode: settings.defaultTaxMode || 'auto',
+    taxMode: settings.nonTaxBusiness ? 'none' : (settings.defaultTaxMode || 'auto'),
     inclusive: !!settings.defaultInclusive,
     roundOff: settings.defaultRoundOff !== false,
     lines: [{ type: 'sale', itemId: '', name: '', description: '', hsn: '', qty: 1, rate: 0, taxRate: 18 }],
@@ -144,9 +144,11 @@ function blankDoc(docType, settings) {
  * Totals and per-line amounts are computed here so reports never need to recalculate.
  */
 export function buildDocument(state, settings) {
+  // A non-tax business never charges GST, whatever the document was saved with.
+  const taxMode = settings.nonTaxBusiness ? 'none' : state.taxMode;
   const result = computeDocument({
     lines: state.lines,
-    taxMode: state.taxMode,
+    taxMode,
     inclusive: state.inclusive,
     sellerState: settings.stateCode,
     buyerState: state.client.stateCode,
@@ -154,6 +156,7 @@ export function buildDocument(state, settings) {
   });
   return {
     ...state,
+    taxMode,
     lines: result.rows.map((r) => ({
       type: r.type, itemId: r.itemId || '', name: r.name || '', description: r.description || '',
       hsn: r.hsn || '', qty: r.qty, rate: r.rate, taxRate: r.taxRate,
@@ -180,6 +183,7 @@ export async function renderEditor(root, { type, id }) {
   if (id && !existing) { root.innerHTML = '<p>Document not found.</p>'; return; }
 
   const state = existing ? structuredClone(existing) : blankDoc(type, settings);
+  if (settings.nonTaxBusiness) state.taxMode = 'none';
   delete state.createdAt; delete state.updatedAt;
   const isInv = state.docType === 'invoice';
   const activeItems = items.filter((i) => i.active !== false).sort((a, b) => a.name.localeCompare(b.name));
@@ -195,10 +199,10 @@ export async function renderEditor(root, { type, id }) {
         <div class="form-grid">
           <label>Date<input type="date" id="d-date" value="${esc(state.date)}"></label>
           <label>${isInv ? 'Due date' : 'Valid until'}<input type="date" id="d-due" value="${esc(state.dueDate || '')}"></label>
-          <label>Tax<select id="d-tax">
+          <label ${settings.nonTaxBusiness ? 'hidden' : ''}>Tax<select id="d-tax">
             ${Object.entries(TAX_MODES).map(([k, v]) => `<option value="${k}" ${state.taxMode === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
           </select></label>
-          <label class="check"><input type="checkbox" id="d-incl" ${state.inclusive ? 'checked' : ''}> Prices include GST</label>
+          <label class="check" ${settings.nonTaxBusiness ? 'hidden' : ''}><input type="checkbox" id="d-incl" ${state.inclusive ? 'checked' : ''}> Prices include GST</label>
           <label class="check"><input type="checkbox" id="d-round" ${state.roundOff ? 'checked' : ''}> Round total to ₹1</label>
           ${!isInv ? `<label>Status<select id="d-status">
             ${['open', 'accepted'].map((s) => `<option value="${s}" ${state.status === s ? 'selected' : ''}>${STATUS_LABEL[s]}</option>`).join('')}
@@ -236,8 +240,8 @@ export async function renderEditor(root, { type, id }) {
         </div>
         <p class="small muted">Type: <strong>Sale</strong> and <strong>Extra charge</strong> add to the bill. <strong>Discount</strong>, <strong>Buyback</strong> and <strong>Refund</strong> reduce it. You can mix them in one bill.</p>
         <div class="table-wrap">
-          <table class="table lines">
-            <thead><tr><th>Type</th><th>Item / description</th><th>HSN</th><th class="num">Qty</th><th class="num">Rate ₹</th><th class="num">GST %</th><th class="num">Amount ₹</th><th></th></tr></thead>
+          <table class="table lines ${settings.nonTaxBusiness ? 'no-tax' : ''}">
+            <thead><tr><th>Type</th><th>Item / description</th><th>HSN</th><th class="num">Qty</th><th class="num">Rate ₹</th><th class="num gst-col">GST %</th><th class="num">Amount ₹</th><th></th></tr></thead>
             <tbody id="lines"></tbody>
           </table>
         </div>
@@ -284,7 +288,7 @@ export async function renderEditor(root, { type, id }) {
       <td><input data-f="hsn" class="input-sm" value="${esc(l.hsn || '')}"></td>
       <td><input data-f="qty" class="input-num" type="number" step="any" min="0" value="${l.qty ?? 1}"></td>
       <td><input data-f="rate" class="input-num" type="number" step="0.01" value="${l.rate ?? 0}"></td>
-      <td><select data-f="taxRate" class="input-sm" aria-label="GST rate">
+      <td class="gst-col"><select data-f="taxRate" class="input-sm" aria-label="GST rate">
         ${GST_RATES.map((r) => `<option value="${r}" ${Number(l.taxRate) === r ? 'selected' : ''}>${r}%</option>`).join('')}
       </select></td>
       <td class="num" data-out="amount"></td>

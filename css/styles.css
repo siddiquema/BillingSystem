@@ -198,6 +198,7 @@ label.inline input { width: auto; }
 .input-sm { width: 110px; }
 .lines td.num { min-width: 110px; font-weight: 600; }
 .lines td[data-out].neg { color: var(--bad); }
+.no-tax .gst-col { display: none; }
 
 .totals .trow { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px dashed var(--line); font-variant-numeric: tabular-nums; }
 .totals .trow > span:first-child { color: #334155; }

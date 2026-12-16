@@ -34,10 +34,7 @@ export async function render(root) {
       <section class="card">
         <h3>Tax and numbering defaults</h3>
         <div class="form-grid">
-          <label>Default tax mode<select name="defaultTaxMode">
-            <option value="auto" ${s.defaultTaxMode !== 'none' ? 'selected' : ''}>GST (CGST+SGST or IGST by state)</option>
-            <option value="none" ${s.defaultTaxMode === 'none' ? 'selected' : ''}>No GST (unregistered / exempt)</option>
-          </select></label>
+          <label class="check span-2"><input type="checkbox" name="nonTaxBusiness" ${s.nonTaxBusiness ? 'checked' : ''}> Non-tax business: do not show or charge GST on bills and estimates</label>
           <label class="check"><input type="checkbox" name="defaultInclusive" ${s.defaultInclusive ? 'checked' : ''}> Prices are GST-inclusive by default</label>
           <label class="check"><input type="checkbox" name="defaultRoundOff" ${s.defaultRoundOff ? 'checked' : ''}> Round total to nearest rupee by default</label>
           <label>Invoice / bill prefix<input name="invoicePrefix" value="${esc(s.invoicePrefix)}"></label>
@@ -198,8 +195,11 @@ export async function render(root) {
     const f = e.target;
     const btn = f.querySelector('button[type=submit]');
     const d = Object.fromEntries(new FormData(f));
+    const nonTax = f.nonTaxBusiness.checked;
     const data = {
       ...d,
+      nonTaxBusiness: nonTax,
+      defaultTaxMode: nonTax ? 'none' : 'auto',
       defaultInclusive: f.defaultInclusive.checked,
       defaultRoundOff: f.defaultRoundOff.checked,
     };

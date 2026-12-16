@@ -27,6 +27,8 @@ export function fileBase(doc) {
 export function billHTML(doc, s) {
   const t = doc.totals || {};
   const cur = (n) => money(n);
+  // Non-tax bills (bill of supply) show no GST columns or tax rows.
+  const noTax = doc.taxMode === 'none';
   const rows = (doc.lines || []).map((l, i) => {
     const lt = LINE_TYPES[l.type]?.label || 'Sale';
     const neg = (l.total || 0) < 0;
@@ -38,9 +40,9 @@ export function billHTML(doc, s) {
         <td>${esc(l.hsn || '')}</td>
         <td class="r">${Number(l.qty) || 0}</td>
         <td class="r">${cur(l.rate)}</td>
-        <td class="r">${Number(l.taxRate) || 0}%</td>
+        ${noTax ? '' : `<td class="r">${Number(l.taxRate) || 0}%</td>
         <td class="r">${cur(l.taxable)}</td>
-        <td class="r">${cur(l.tax)}</td>
+        <td class="r">${cur(l.tax)}</td>`}
         <td class="r"><strong>${cur(l.total)}</strong></td>
       </tr>`;
   }).join('');
@@ -97,7 +99,7 @@ export function billHTML(doc, s) {
 
     <table class="bill-lines">
       <thead>
-        <tr><th>#</th><th>Item / description</th><th>Type</th><th>HSN/SAC</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST</th><th class="r">Taxable</th><th class="r">Tax</th><th class="r">Amount</th></tr>
+        <tr><th>#</th><th>Item / description</th><th>Type</th><th>HSN/SAC</th><th class="r">Qty</th><th class="r">Rate</th>${noTax ? '' : '<th class="r">GST</th><th class="r">Taxable</th><th class="r">Tax</th>'}<th class="r">Amount</th></tr>
       </thead>
       <tbody>${rows || '<tr><td colspan="10">No items</td></tr>'}</tbody>
     </table>
@@ -114,7 +116,7 @@ export function billHTML(doc, s) {
       </div>
       <div class="bill-totals">
         <table>
-          <tr><td>Taxable value</td><td class="r">${cur(t.subtotal)}</td></tr>
+          ${noTax ? '' : `<tr><td>Taxable value</td><td class="r">${cur(t.subtotal)}</td></tr>`}
           ${taxRows.join('')}
           <tr class="grand"><td>Total</td><td class="r">${cur(t.total)}</td></tr>
           ${doc.docType === 'invoice' && doc.generated ? `
