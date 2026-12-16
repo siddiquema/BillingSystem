@@ -67,7 +67,7 @@ export async function renderList(root, docType) {
           <td class="actions">
             <button class="btn btn-sm btn-secondary" data-share="${d.id}">Share</button>
             ${!isInv && d.generated && d.status !== 'converted' ? `<button class="btn btn-sm btn-secondary" data-conv="${d.id}">Convert to bill</button>` : ''}
-            <button class="btn btn-sm btn-ghost" data-del="${d.id}">Delete</button>
+            ${d.generated ? '' : `<button class="btn btn-sm btn-ghost" data-del="${d.id}">Delete draft</button>`}
           </td>
         </tr>`;
     }).join('') : `<tr><td colspan="7" class="empty">No ${isInv ? 'bills' : 'estimates'} yet.</td></tr>`;
@@ -87,8 +87,8 @@ export async function renderList(root, docType) {
     }
     if (del) {
       const d = docs.find((x) => x.id === del.dataset.del);
-      if (await confirmBox(`Delete ${d.generated ? 'numbered ' : 'draft '}${docTitle(d).toLowerCase()} ${d.number || ''}? This cannot be undone.`, 'Delete')) {
-        try { await db.remove('documents', d.id); toast('Deleted'); refresh(); }
+      if (await confirmBox(`Delete the draft ${docTitle(d).toLowerCase()}? This cannot be undone.`, 'Delete draft')) {
+        try { await db.removeDraft(d.id); toast('Draft deleted'); refresh(); }
         catch (err) { toast(errorText(err), 'error'); }
       }
     }
@@ -266,7 +266,8 @@ export async function renderEditor(root, { type, id }) {
         <button type="button" class="btn btn-secondary" id="preview">Preview &amp; share</button>
         <button type="button" class="btn btn-primary" id="gen">${state.generated ? 'Save changes' : (isInv ? 'Generate bill' : 'Generate estimate')}</button>
         ${!isInv && state.generated && state.status !== 'converted' ? '<button type="button" class="btn btn-secondary" id="conv">Convert to bill</button>' : ''}
-        ${id ? '<button type="button" class="btn btn-ghost btn-danger-text" id="del">Delete</button>' : ''}
+        ${id && !state.generated ? '<button type="button" class="btn btn-ghost btn-danger-text" id="del">Delete draft</button>' : ''}
+        ${state.generated ? '<span class="small muted">Numbered bills cannot be deleted, to keep bill numbers in sequence.</span>' : ''}
       </div>
     </form>`;
 
@@ -464,9 +465,9 @@ export async function renderEditor(root, { type, id }) {
     }
   });
   $('#del', root)?.addEventListener('click', async () => {
-    if (await confirmBox(`Delete this ${isInv ? 'bill' : 'estimate'}${state.number ? ' ' + state.number : ' draft'}? This cannot be undone.`, 'Delete')) {
+    if (await confirmBox('Delete this draft? This cannot be undone.', 'Delete draft')) {
       try {
-        await db.remove('documents', id);
+        await db.removeDraft(id);
         toast('Deleted');
         location.hash = isInv ? '#/invoices' : '#/estimates';
       } catch (err) { toast(errorText(err), 'error'); }

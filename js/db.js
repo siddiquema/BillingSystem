@@ -6,7 +6,25 @@ import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, deleteDoc,
   runTransaction, serverTimestamp, writeBatch, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
-import { db } from './firebase.js';
+import { db, auth } from './firebase.js';
+
+// Every save, delete and restore leaves a line in auditLog: who, what, when.
+// Only the id and bill number are recorded, not customer details.
+async function audit(action, collectionName, recordId, number = '') {
+  try {
+    await addDoc(collection(db, 'auditLog'), {
+      action,
+      collection: collectionName,
+      recordId: recordId || '',
+      number: number || '',
+      by: auth?.currentUser?.uid || '',
+      at: serverTimestamp(),
+    });
+  } catch (err) {
+    // An audit failure must not hide a successful save, but it is reported in the console.
+    console.error('Audit log write failed', err);
+  }
+}
 
 export const DEFAULT_SETTINGS = {
   name: 'Universal Exports',
@@ -41,14 +59,26 @@ export async function save(name, data) {
   const payload = { ...rest, updatedAt: serverTimestamp() };
   if (id) {
     await setDoc(doc(db, name, id), payload, { merge: true });
+    await audit('update', name, id, rest.number);
     return id;
   }
   const ref = await addDoc(collection(db, name), { ...payload, createdAt: serverTimestamp() });
+  await audit('create', name, ref.id, rest.number);
   return ref.id;
 }
 
 export async function remove(name, id) {
   await deleteDoc(doc(db, name, id));
+  await audit('delete', name, id);
+}
+
+/** Delete a draft. Numbered (generated) bills are refused, so bill numbers never have gaps. */
+export async function removeDraft(id) {
+  const existing = await get('documents', id);
+  if (!existing) return;
+  if (existing.generated) throw new Error('Numbered bills cannot be deleted. Keep bill numbers in sequence.');
+  await deleteDoc(doc(db, 'documents', id));
+  await audit('delete', 'documents', id);
 }
 
 /** Next number like "INV/26-27/0001". Uses a transaction so two users cannot get the same number. */
@@ -157,6 +187,7 @@ export async function restoreBackup(data, { overwrite = false, dryRun = false } 
       for (const op of ops.slice(i, i + 400)) batch.set(op.ref, op.data);
       await batch.commit();
     }
+    await audit('restore', 'backup', '', `${ops.length} writes, overwrite=${overwrite}`);
   }
   return result;
 }

@@ -2,6 +2,8 @@
 import * as db from '../db.js';
 import { STATES } from '../lib/tax.js';
 import { buildBackup, verifyBackup } from '../lib/backup.js';
+import { encryptBackup, decryptBackup, isEncryptedBackup } from '../lib/backup-crypto.js';
+import { askPassphrase } from '../passphrase.js';
 import { esc } from '../lib/format.js';
 import { toast, errorText, setBusy, confirmBox, $ } from '../ui.js';
 import { configured } from '../firebase.js';
@@ -51,7 +53,7 @@ export async function render(root) {
 
       <section class="card">
         <h3>Backup</h3>
-        <p class="muted small">Downloads every client, product or service, bill, estimate, setting and bill counter as one JSON file with a checksum. It contains customer details, so store it safely.</p>
+        <p class="muted small">Downloads every client, product or service, bill, estimate, setting and bill counter as one encrypted file. You choose the passphrase. Without it the file cannot be opened, so keep the passphrase safe.</p>
         <button type="button" class="btn btn-secondary" id="backup">Download full backup</button>
       </section>
 
@@ -73,15 +75,21 @@ export async function render(root) {
 
   $('#backup', root).addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    setBusy(btn, true, 'Preparing…');
+    const passphrase = await askPassphrase({
+      title: 'Passphrase for this backup',
+      message: 'The backup is encrypted with this passphrase. Without it the file cannot be restored. Write it down somewhere safe; it cannot be recovered.',
+      confirm: true,
+    });
+    if (!passphrase) return;
+    setBusy(btn, true, 'Encrypting…');
     try {
       const data = await db.exportAll();
       const backup = await buildBackup(data);
-      const json = JSON.stringify(backup, null, 2);
+      const json = JSON.stringify(await encryptBackup(backup, passphrase), null, 2);
       const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = `universal-exports-backup-${new Date().toLocaleDateString('en-CA')}.json`;
+      a.download = `universal-exports-backup-${new Date().toLocaleDateString('en-CA')}-encrypted.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -142,7 +150,23 @@ export async function render(root) {
       const text = await file.text();
       let obj;
       try { obj = JSON.parse(text); } catch { report.innerHTML = '<div class="verify-bad">This file is not valid JSON, so it cannot be a backup.</div>'; return; }
+      let encrypted = false;
+      if (isEncryptedBackup(obj)) {
+        encrypted = true;
+        const passphrase = await askPassphrase({
+          title: 'Backup passphrase',
+          message: 'Enter the passphrase this backup was encrypted with.',
+        });
+        if (!passphrase) { report.innerHTML = '<div class="muted small">Restore cancelled.</div>'; return; }
+        try {
+          obj = await decryptBackup(obj, passphrase);
+        } catch (err) {
+          report.innerHTML = `<div class="verify-bad">${esc(err.message)}</div>`;
+          return;
+        }
+      }
       const verification = await verifyBackup(obj);
+      if (!encrypted) verification.warnings.push('This backup is not encrypted. New backups are encrypted with a passphrase.');
       pending = { data: obj, verification };
       await showPreview();
     } catch (err) {

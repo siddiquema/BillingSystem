@@ -5,6 +5,6 @@
   "description": "Prototype billing system for Universal Exports (estimates, invoices, GST, reports) on Firebase",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/tax.test.mjs tests/backup.test.mjs"
+    "test": "node --test tests/tax.test.mjs tests/backup.test.mjs tests/backup-crypto.test.mjs"
   }
 }
