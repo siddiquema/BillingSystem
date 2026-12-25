@@ -23,11 +23,6 @@ export function fileBase(doc) {
   return `${doc.number ? doc.number.replace(/[^\w-]+/g, '-') : 'DRAFT'}_${who}`;
 }
 
-// Only embedded pictures (data:image/...) are placed in the bill, never other links.
-function safeImage(url) {
-  return typeof url === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(url) ? url : '';
-}
-
 /** The bill as HTML. Uses the same classes as the app so PDF/PNG look identical to the preview. */
 export function billHTML(doc, s) {
   const t = doc.totals || {};
@@ -76,21 +71,14 @@ export function billHTML(doc, s) {
     </table>` : '';
 
   const seller = doc.seller || s;
-  // Branding (logo and banner) always comes from the business profile, not from the saved bill.
-  const banner = safeImage(s?.bannerDataUrl);
-  const logo = safeImage(s?.logoDataUrl);
   return `
   <div class="bill">
-    ${banner ? `<img class="bill-banner" src="${banner}" alt="">` : ''}
     <div class="bill-head">
-      <div class="bill-idblock">
-        ${logo ? `<img class="bill-logo" src="${logo}" alt="">` : ''}
-        <div>
+      <div>
         <div class="bill-biz">${esc(seller.name || 'Universal Exports')}</div>
         <div class="bill-small">${esc(seller.address || '')}</div>
         <div class="bill-small">${[seller.phone && 'Ph: ' + esc(seller.phone), seller.email && esc(seller.email)].filter(Boolean).join(' · ')}</div>
         ${seller.gstin ? `<div class="bill-small"><strong>GSTIN:</strong> ${esc(seller.gstin)}</div>` : ''}
-        </div>
       </div>
       <div class="bill-title">
         <div class="bill-doc">${docTitle(doc)}</div>
@@ -186,43 +174,13 @@ export async function makePdf(doc, s) {
   return pdf;
 }
 
-// ---- Android app (Capacitor). Inside the app, files go to the phone's share sheet,
-// because browser downloads do not work in an Android WebView. In a browser these return null.
-function capPlugins() {
-  return window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins : null;
-}
-
-function blobToBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1]);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function shareBlobNative(blob, name, { title, text }) {
-  const { Filesystem, Share } = capPlugins();
-  const written = await Filesystem.writeFile({
-    path: name, data: await blobToBase64(blob), directory: 'CACHE', recursive: true,
-  });
-  await Share.share({ title, text, files: [written.uri], dialogTitle: title || 'Share bill' });
-}
-
 export async function downloadPdf(doc, s) {
   const pdf = await makePdf(doc, s);
-  if (capPlugins()) {
-    return shareBlobNative(pdf.output('blob'), `${fileBase(doc)}.pdf`, { title: docTitle(doc), text: summaryText(doc, s) });
-  }
   pdf.save(`${fileBase(doc)}.pdf`);
 }
 
 export async function downloadPng(doc, s) {
   const canvas = await canvasOf(doc, s);
-  if (capPlugins()) {
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    return shareBlobNative(blob, `${fileBase(doc)}.png`, { title: docTitle(doc), text: summaryText(doc, s) });
-  }
   canvas.toBlob((blob) => saveBlob(blob, `${fileBase(doc)}.png`), 'image/png');
 }
 
@@ -241,9 +199,6 @@ function saveBlob(blob, name) {
 export async function nativeShare(doc, s) {
   const pdf = await makePdf(doc, s);
   const blob = pdf.output('blob');
-  if (capPlugins()) {
-    return shareBlobNative(blob, `${fileBase(doc)}.pdf`, { title: docTitle(doc), text: summaryText(doc, s) });
-  }
   const file = new File([blob], `${fileBase(doc)}.pdf`, { type: 'application/pdf' });
   if (!navigator.canShare || !navigator.canShare({ files: [file] })) {
     toast('This browser cannot share files. Download the PDF and attach it manually.', 'error');
@@ -286,13 +241,10 @@ export function emailLink(doc, s) {
  * doc: a saved or unsaved document object (with totals and lines computed).
  */
 export function billPreview(doc, s, { onPrint } = {}) {
-  const native = !!capPlugins();
   const body = document.createElement('div');
   body.className = 'bill-preview';
   body.innerHTML = `
-    <p class="hint small">${native
-      ? 'Share opens the phone\'s share sheet with the PDF attached. Choose WhatsApp, Gmail or Files.'
-      : 'Download the PDF or image, then attach it in WhatsApp or email. Browsers cannot attach files to these links.'}</p>
+    <p class="hint small">Download the PDF or image, then attach it in WhatsApp or email. Browsers cannot attach files to these links.</p>
     <div class="bill-scroll"><div class="bill-print">${billHTML(doc, s)}</div></div>`;
 
   const withErrors = (fn) => async () => {
@@ -301,27 +253,18 @@ export function billPreview(doc, s, { onPrint } = {}) {
   };
 
   const actions = [
-    { label: native ? 'Share PDF' : 'Download PDF', className: 'btn-primary', keepOpen: true, onClick: withErrors(() => (native ? nativeShare(doc, s) : downloadPdf(doc, s))) },
+    { label: 'Download PDF', className: 'btn-primary', keepOpen: true, onClick: withErrors(() => downloadPdf(doc, s)) },
+    { label: 'Download image', className: 'btn-secondary', keepOpen: true, onClick: withErrors(() => downloadPng(doc, s)) },
   ];
-  if (!native) {
-    actions.push({ label: 'Download image', className: 'btn-secondary', keepOpen: true, onClick: withErrors(() => downloadPng(doc, s)) });
-  } else {
-    actions.push({ label: 'Share image', className: 'btn-secondary', keepOpen: true, onClick: withErrors(() => downloadPng(doc, s)) });
-  }
-  if (!native && navigator.canShare) {
+  if (navigator.canShare) {
     actions.push({ label: 'Share file', className: 'btn-secondary', keepOpen: true, onClick: withErrors(() => nativeShare(doc, s)) });
   }
-  if (native) {
-    actions.push({ label: 'WhatsApp', className: 'btn-whatsapp', keepOpen: true, onClick: withErrors(() => nativeShare(doc, s)) });
-    actions.push({ label: 'Email', className: 'btn-secondary', keepOpen: true, onClick: withErrors(() => nativeShare(doc, s)) });
-  } else {
-    actions.push(
-      { label: 'WhatsApp', className: 'btn-whatsapp', keepOpen: true, onClick: () => { window.open(whatsappLink(doc, s), '_blank', 'noopener'); return false; } },
-      { label: 'Email', className: 'btn-secondary', keepOpen: true, onClick: () => { window.location.href = emailLink(doc, s); return false; } },
-      { label: 'Print', className: 'btn-secondary', keepOpen: true, onClick: () => { printBill(); return false; } },
-    );
-  }
-  actions.push({ label: 'Close', className: 'btn-ghost' });
+  actions.push(
+    { label: 'WhatsApp', className: 'btn-whatsapp', keepOpen: true, onClick: () => { window.open(whatsappLink(doc, s), '_blank', 'noopener'); return false; } },
+    { label: 'Email', className: 'btn-secondary', keepOpen: true, onClick: () => { window.location.href = emailLink(doc, s); return false; } },
+    { label: 'Print', className: 'btn-secondary', keepOpen: true, onClick: () => { printBill(); return false; } },
+    { label: 'Close', className: 'btn-ghost' },
+  );
 
   return openModal({ title: `${docTitle(doc)} · ${doc.number || 'Draft'}`, body, actions, wide: true, onClose: onPrint });
 }

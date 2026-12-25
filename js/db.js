@@ -1,20 +1,33 @@
-// Firestore access layer. Every business has its own data, kept apart by path:
-//   businesses/{businessId}                  - the business profile (name, address, GST, logo, banner...)
-//   businesses/{businessId}/clients          - one doc per client
-//   businesses/{businessId}/items            - products and services
-//   businesses/{businessId}/documents        - estimates and bills
-//   businesses/{businessId}/counters/{type}_{FY} - running bill and estimate numbers
-//   businesses/{businessId}/auditLog         - who changed what, when
-// Top-level clients, items, documents, counters and settings/business are the old single-business
-// data. They are only read, once, to move them into the first business.
+// Firestore access layer. Collections:
+//   clients, items, documents   - one doc per record
+//   settings/business           - the business profile (one doc)
+//   counters/{type}_{FY}        - running numbers for bills and estimates
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, deleteDoc,
   runTransaction, serverTimestamp, writeBatch, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { db, auth } from './firebase.js';
 
+// Every save, delete and restore leaves a line in auditLog: who, what, when.
+// Only the id and bill number are recorded, not customer details.
+async function audit(action, collectionName, recordId, number = '') {
+  try {
+    await addDoc(collection(db, 'auditLog'), {
+      action,
+      collection: collectionName,
+      recordId: recordId || '',
+      number: number || '',
+      by: auth?.currentUser?.uid || '',
+      at: serverTimestamp(),
+    });
+  } catch (err) {
+    // An audit failure must not hide a successful save, but it is reported in the console.
+    console.error('Audit log write failed', err);
+  }
+}
+
 export const DEFAULT_SETTINGS = {
-  name: 'My business',
+  name: 'Universal Exports',
   address: '',
   phone: '',
   email: '',
@@ -29,129 +42,16 @@ export const DEFAULT_SETTINGS = {
   defaultInclusive: false,
   defaultRoundOff: true,
   note: 'Thank you for your business!',
-  logoDataUrl: '',   // small picture shown at the top of bills (image stored in the database)
-  bannerDataUrl: '', // wide picture across the top of bills
 };
 
-// ----- Which business is open -----
-let current = null;
-
-export function setCurrentBusiness(id) {
-  current = id;
-}
-
-export function currentBusinessId() {
-  return current;
-}
-
-function requireBiz() {
-  if (!current) throw new Error('No business is selected.');
-  return current;
-}
-
-const bizCol = (name) => collection(db, 'businesses', requireBiz(), name);
-const bizDoc = (name, id) => doc(db, 'businesses', requireBiz(), name, id);
-const profileRef = () => doc(db, 'businesses', requireBiz());
-
-// ----- Businesses -----
-
-export async function listBusinesses() {
-  const snap = await getDocs(collection(db, 'businesses'));
-  return snap.docs
-    .map((d) => ({ id: d.id, name: d.data().name || 'Unnamed business' }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-export async function createBusiness(name) {
-  const ref = doc(collection(db, 'businesses'));
-  await setDoc(ref, {
-    ...DEFAULT_SETTINGS,
-    name: (name || '').trim() || 'My business',
-    ownerUid: auth?.currentUser?.uid || '',
-    createdAt: serverTimestamp(),
-  });
-  return ref.id;
-}
-
-async function writeInBatches(ops) {
-  for (let i = 0; i < ops.length; i += 400) {
-    const batch = writeBatch(db);
-    for (const op of ops.slice(i, i + 400)) {
-      if (op.merge) batch.set(op.ref, op.data, { merge: true });
-      else batch.set(op.ref, op.data);
-    }
-    await batch.commit();
-  }
-}
-
-/** Copies the old single-business data into a new business. Returns its id, or null if there was nothing. */
-async function migrateLegacy() {
-  const legacySettings = await getDoc(doc(db, 'settings', 'business'));
-  const legacy = {};
-  for (const c of ['clients', 'items', 'documents', 'counters']) {
-    legacy[c] = (await getDocs(collection(db, c))).docs;
-  }
-  const hasData = legacySettings.exists() || Object.values(legacy).some((docs) => docs.length > 0);
-  if (!hasData) return null;
-
-  const id = doc(collection(db, 'businesses')).id;
-  const profile = {
-    ...DEFAULT_SETTINGS,
-    ...(legacySettings.exists() ? legacySettings.data() : {}),
-    ownerUid: auth?.currentUser?.uid || '',
-    migratedFrom: 'single-business data',
-    createdAt: serverTimestamp(),
-  };
-  const ops = [{ ref: doc(db, 'businesses', id), data: profile }];
-  for (const c of Object.keys(legacy)) {
-    for (const d of legacy[c]) ops.push({ ref: doc(db, 'businesses', id, c, d.id), data: d.data() });
-  }
-  await writeInBatches(ops);
-  return id;
-}
-
-/**
- * Called when the owner signs in. Returns the business list.
- * If there are no businesses yet, the old data is moved into the first one.
- */
-export async function startUp() {
-  let list = await listBusinesses();
-  if (list.length === 0) {
-    const migrated = await migrateLegacy();
-    if (!migrated) await createBusiness('My business');
-    list = await listBusinesses();
-  }
-  return list;
-}
-
-// ----- Records -----
-
 export async function list(name) {
-  const snap = await getDocs(bizCol(name));
+  const snap = await getDocs(collection(db, name));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
 export async function get(name, id) {
-  const snap = await getDoc(bizDoc(name, id));
+  const snap = await getDoc(doc(db, name, id));
   return snap.exists() ? { id: snap.id, ...snap.data() } : null;
-}
-
-// Every save, delete and restore leaves a line in the business audit log: who, what, when.
-// Only the id and bill number are recorded, not customer details.
-async function audit(action, collectionName, recordId, number = '') {
-  try {
-    await addDoc(bizCol('auditLog'), {
-      action,
-      collection: collectionName,
-      recordId: recordId || '',
-      number: number || '',
-      by: auth?.currentUser?.uid || '',
-      at: serverTimestamp(),
-    });
-  } catch (err) {
-    // An audit failure must not hide a successful save, but it is reported in the console.
-    console.error('Audit log write failed', err);
-  }
 }
 
 /** Create (no id) or update (with id) a record. Returns the id. */
@@ -159,17 +59,17 @@ export async function save(name, data) {
   const { id, ...rest } = data;
   const payload = { ...rest, updatedAt: serverTimestamp() };
   if (id) {
-    await setDoc(bizDoc(name, id), payload, { merge: true });
+    await setDoc(doc(db, name, id), payload, { merge: true });
     await audit('update', name, id, rest.number);
     return id;
   }
-  const ref = await addDoc(bizCol(name), { ...payload, createdAt: serverTimestamp() });
+  const ref = await addDoc(collection(db, name), { ...payload, createdAt: serverTimestamp() });
   await audit('create', name, ref.id, rest.number);
   return ref.id;
 }
 
 export async function remove(name, id) {
-  await deleteDoc(bizDoc(name, id));
+  await deleteDoc(doc(db, name, id));
   await audit('delete', name, id);
 }
 
@@ -178,13 +78,13 @@ export async function removeDraft(id) {
   const existing = await get('documents', id);
   if (!existing) return;
   if (existing.generated) throw new Error('Numbered bills cannot be deleted. Keep bill numbers in sequence.');
-  await deleteDoc(bizDoc('documents', id));
+  await deleteDoc(doc(db, 'documents', id));
   await audit('delete', 'documents', id);
 }
 
 /** Next number like "INV/26-27/0001". Uses a transaction so two users cannot get the same number. */
 export async function nextNumber(type, prefix, fy) {
-  const ref = bizDoc('counters', `${type}_${fy}`);
+  const ref = doc(db, 'counters', `${type}_${fy}`);
   const n = await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const next = (snap.exists() ? snap.data().next : 0) + 1;
@@ -194,28 +94,22 @@ export async function nextNumber(type, prefix, fy) {
   return `${prefix}/${fy}/${String(n).padStart(4, '0')}`;
 }
 
-// ----- Business profile -----
-
 export async function getSettings() {
-  const snap = await getDoc(profileRef());
+  const snap = await getDoc(doc(db, 'settings', 'business'));
   return { ...DEFAULT_SETTINGS, ...(snap.exists() ? snap.data() : {}) };
 }
 
 export async function saveSettings(data) {
-  await setDoc(profileRef(), { ...data, updatedAt: serverTimestamp() }, { merge: true });
+  await setDoc(doc(db, 'settings', 'business'), { ...data, updatedAt: serverTimestamp() }, { merge: true });
 }
 
-// ----- Backup and restore (one business at a time) -----
-
-/** Everything in the open business as plain JSON-safe data (timestamps become ISO text). */
+/** Everything in the database as plain JSON-safe data (timestamps become ISO text). */
 export async function exportAll() {
   const [settings, clients, items, documents, counters] = await Promise.all([
     getSettings(), list('clients'), list('items'), list('documents'), list('counters'),
   ]);
   const out = {
     exportedAt: new Date().toISOString(),
-    businessId: requireBiz(),
-    businessName: settings.name,
     settings,
     clients,
     items,
@@ -235,7 +129,7 @@ function toFirestore(fields) {
 }
 
 /**
- * Restore a verified backup into the open business. Records keep their original ids, so nothing is duplicated.
+ * Restore a verified backup. Records keep their original ids, so nothing is duplicated.
  *  - overwrite false (default): records that already exist are left alone.
  *  - a bill whose number is already used by a different record is skipped and reported.
  *  - bill counters only move forward, so a restored number is never handed out again.
@@ -273,25 +167,27 @@ export async function restoreBackup(data, { overwrite = false, dryRun = false } 
         }
       }
       const { id, ...fields } = rec;
-      ops.push({ ref: bizDoc(c, id), data: toFirestore(fields) });
+      ops.push({ ref: doc(db, c, id), data: toFirestore(fields) });
       result.written[c]++;
     }
   }
   for (const k of data.counters) {
     const next = Math.max(existingCounters[k.id] || 0, k.next);
-    ops.push({ ref: bizDoc('counters', k.id), data: { next } });
+    ops.push({ ref: doc(db, 'counters', k.id), data: { next } });
     result.written.counters++;
   }
-  const profileSnap = await getDoc(profileRef());
-  if (overwrite || !profileSnap.exists()) {
-    // Owner and creation fields stay as they are on this business.
-    const { ownerUid, createdAt, migratedFrom, ...profile } = data.settings;
-    ops.push({ ref: profileRef(), data: toFirestore(profile), merge: true });
+  const settingsSnap = await getDoc(doc(db, 'settings', 'business'));
+  if (overwrite || !settingsSnap.exists()) {
+    ops.push({ ref: doc(db, 'settings', 'business'), data: toFirestore(data.settings) });
     result.settings = 'restored';
   }
 
   if (!dryRun) {
-    await writeInBatches(ops);
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + 400)) batch.set(op.ref, op.data);
+      await batch.commit();
+    }
     await audit('restore', 'backup', '', `${ops.length} writes, overwrite=${overwrite}`);
   }
   return result;
