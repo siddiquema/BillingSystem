@@ -6,6 +6,11 @@ rules_version = '2';
 // settings/access, which the app can read but never change. Create that document once in the
 // Firebase console BEFORE publishing these rules (see README, Part 2, step 8).
 //
+// Data layout:
+//   businesses/{businessId}/...   - each business's profile, clients, items, bills, counters, audit log
+//   settings, clients, items, documents, counters, auditLog at the top level are the OLD single-business
+//   data. They are kept readable and writable by the owner so the one-time move into a business works.
+//
 // Rules applied here:
 //   - Only the owner can read or write anything.
 //   - A numbered (generated) bill cannot be deleted, and its number cannot be changed.
@@ -25,6 +30,54 @@ service cloud.firestore {
       return d.docType in ['invoice', 'estimate'] && d.lines is list && d.totals is map;
     }
 
+    // ----- Multi-business data -----
+    match /businesses/{bizId} {
+      allow read: if isOwner();
+      allow create, update: if isOwner()
+        && request.resource.data.get('name', '') is string
+        && request.resource.data.get('name', '').size() <= 200;
+      allow delete: if false; // a business is never deleted by the app
+
+      match /clients/{id} {
+        allow read, delete: if isOwner();
+        allow create, update: if isOwner()
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 200;
+      }
+
+      match /items/{id} {
+        allow read, delete: if isOwner();
+        allow create, update: if isOwner()
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 200
+          && request.resource.data.price is number
+          && request.resource.data.price >= 0;
+      }
+
+      match /documents/{id} {
+        allow read: if isOwner();
+        allow create: if isOwner() && validDocument(request.resource.data);
+        allow update: if isOwner()
+          && validDocument(request.resource.data)
+          && (resource.data.get('generated', false) != true
+              || (request.resource.data.generated == true
+                  && request.resource.data.number == resource.data.number));
+        // Numbered bills are never deleted, so bill numbers stay in sequence.
+        allow delete: if isOwner() && resource.data.get('generated', false) != true;
+      }
+
+      match /counters/{id} {
+        allow read, create, update: if isOwner() && request.resource.data.next is number;
+        allow delete: if false;
+      }
+
+      match /auditLog/{id} {
+        allow read, create: if isOwner();
+        allow update, delete: if false;
+      }
+    }
+
+    // ----- Old single-business data (read and move once, then no longer used) -----
     match /settings/access {
       allow read: if isOwner();
       allow create, update, delete: if false; // set by hand in the console only
@@ -59,7 +112,6 @@ service cloud.firestore {
         && (resource.data.get('generated', false) != true
             || (request.resource.data.generated == true
                 && request.resource.data.number == resource.data.number));
-      // Numbered bills are never deleted, so bill numbers stay in sequence.
       allow delete: if isOwner() && resource.data.get('generated', false) != true;
     }
 

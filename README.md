@@ -40,7 +40,17 @@ The app is plain HTML, CSS and JavaScript. There is nothing to install to *run* 
 5. Still in Authentication, open the **Users** tab → **Add user**. Enter your email and a strong password. This is the login for the billing app. Repeat for any other staff.
 6. Click the **gear icon ⚙ → Project settings → Your apps → Add app → Web (`</>`)**. Give it a name and click **Register app**. You will see a block of code with `apiKey`, `projectId` and so on.
 7. Copy the values into `js/firebase-config.js`, replacing the `YOUR_...` text. Keep the quotes.
-8. Publish the security rules: in **Firestore Database → Rules**, replace the text with the contents of `firestore.rules` and click **Publish**. These rules allow reading and writing only for signed-in users.
+8. Set the owner. In **Firestore Database → Data**, create a collection `settings`, then a document `access` with one field: `ownerUid` (string) = the **User UID** of your account (copy it from **Authentication → Users**). Only this account can read or change data.
+9. Publish the security rules: in **Firestore Database → Rules**, replace the text with the contents of `firestore.rules` and click **Publish**. Do step 8 before this step, or the app cannot open your data.
+
+### Several businesses on one login
+
+- The sidebar's **Business** box lists every business on this login. **+ Add business** creates a new one with its own empty clients, products, bills, estimates, bill numbers, logo, banner and backup.
+- Each business's data is stored separately (`businesses/{id}/...`), so one business never shows another's bills or numbers.
+- The business you last opened is remembered on that device.
+- On first sign-in after this update, your existing single-business data is copied into one business named by your profile. The old top-level data is left in place; check the copy, then delete the old collections in the console if you no longer need them.
+- **Logo and banner:** in **Business settings → Logo and banner**. The logo appears beside the business name, the banner across the top of every bill and estimate. Pictures are shrunk to about 150 KB each.
+- Businesses cannot be deleted from the app. Delete one in the Firebase console if needed.
 
 ### Part 3 – Run it
 
@@ -95,7 +105,9 @@ Each bill stores the business details and the totals that were calculated when i
 | `index.html` | Entry page |
 | `css/styles.css` | Responsive layout, bill design, print rules |
 | `js/firebase-config.js` | **Your Firebase keys (edit this)** |
-| `js/app.js` | Sign-in, menu, routing |
+| `js/app.js` | Sign-in, business switcher, menu, routing |
+| `js/business.js` | Choosing and adding businesses |
+| `js/lib/image.js` | Shrinks logo and banner pictures before saving |
 | `js/views/*.js` | Dashboard, clients, products, documents (estimates and bills), reports, settings |
 | `js/lib/tax.js` | GST and discount calculations (no browser code, tested) |
 | `js/lib/format.js` | Money, dates, financial year, amount in words |

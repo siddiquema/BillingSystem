@@ -8,6 +8,29 @@ import { esc } from '../lib/format.js';
 import { toast, errorText, setBusy, confirmBox, $ } from '../ui.js';
 import { configured } from '../firebase.js';
 import { firebaseConfig } from '../firebase-config.js';
+import { shrinkImage } from '../lib/image.js';
+import { refreshBusinessList } from '../business.js';
+
+// Logo sits beside the business name; banner runs across the top of every bill and estimate.
+const IMAGE_SPECS = {
+  logo: { field: 'logoDataUrl', label: 'Logo', maxWidth: 400, maxHeight: 400, hint: 'Square or near-square works best, e.g. 400 × 400.' },
+  banner: { field: 'bannerDataUrl', label: 'Banner', maxWidth: 1600, maxHeight: 500, hint: 'A wide picture works best, about 3:1, e.g. 1200 × 400.' },
+};
+
+function imageSlot(kind, dataUrl) {
+  const spec = IMAGE_SPECS[kind];
+  return `
+    <div class="img-slot img-${kind}" data-slot="${kind}">
+      <div class="small"><strong>${spec.label}</strong> <span class="muted">${spec.hint}</span></div>
+      <div class="img-preview">${dataUrl ? `<img src="${dataUrl}" alt="${spec.label} preview">` : '<span class="muted small">Not set</span>'}</div>
+      <div class="btn-row">
+        <label class="btn btn-secondary btn-sm">Choose ${spec.label.toLowerCase()}
+          <input type="file" accept="image/png,image/jpeg,image/webp" data-img-file="${kind}" hidden>
+        </label>
+        ${dataUrl ? `<button type="button" class="btn btn-ghost btn-sm" data-img-remove="${kind}">Remove</button>` : ''}
+      </div>
+    </div>`;
+}
 
 export async function render(root) {
   const s = await db.getSettings();
@@ -28,6 +51,15 @@ export async function render(root) {
           <label>UPI ID (shown on bill)<input name="upi" value="${esc(s.upi)}" placeholder="name@bank"></label>
           <label class="span-2">Bank details (shown on bill)<textarea name="bank" rows="2">${esc(s.bank)}</textarea></label>
           <label class="span-2">Footer note<input name="note" value="${esc(s.note)}"></label>
+        </div>
+      </section>
+
+      <section class="card" id="images-card">
+        <h3>Logo and banner</h3>
+        <p class="muted small">Shown at the top of every bill and estimate for this business. Pictures are shrunk automatically to keep them small. They are saved as soon as you choose them.</p>
+        <div class="img-grid">
+          ${imageSlot('logo', s.logoDataUrl)}
+          ${imageSlot('banner', s.bannerDataUrl)}
         </div>
       </section>
 
@@ -69,6 +101,38 @@ export async function render(root) {
 
       <div class="actions-bar"><button class="btn btn-primary" type="submit">Save settings</button></div>
     </form>`;
+
+  // Logo and banner: handled here, saved straight away. Listeners sit on this card, which is redrawn each visit.
+  $('#images-card', root).addEventListener('change', async (e) => {
+    const input = e.target.closest('[data-img-file]');
+    if (!input || !input.files[0]) return;
+    const kind = input.dataset.imgFile;
+    const spec = IMAGE_SPECS[kind];
+    try {
+      const img = await shrinkImage(input.files[0], spec);
+      await db.saveSettings({ [spec.field]: img.dataUrl });
+      $(`[data-slot="${kind}"]`, root).outerHTML = imageSlot(kind, img.dataUrl);
+      toast(`${spec.label} saved (${Math.round(img.bytes / 1024)} KB, ${img.width} × ${img.height})`);
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      input.value = '';
+    }
+  });
+  $('#images-card', root).addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-img-remove]');
+    if (!btn) return;
+    const kind = btn.dataset.imgRemove;
+    const spec = IMAGE_SPECS[kind];
+    if (!await confirmBox(`Remove the ${spec.label.toLowerCase()} from this business's bills?`, 'Remove')) return;
+    try {
+      await db.saveSettings({ [spec.field]: '' });
+      $(`[data-slot="${kind}"]`, root).outerHTML = imageSlot(kind, '');
+      toast(`${spec.label} removed`);
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  });
 
   $('#backup', root).addEventListener('click', async (e) => {
     const btn = e.currentTarget;
@@ -206,6 +270,7 @@ export async function render(root) {
     setBusy(btn, true, 'Saving…');
     try {
       await db.saveSettings(data);
+      refreshBusinessList(); // the business name may have changed in the switcher
       toast('Settings saved');
     } catch (err) {
       toast(errorText(err), 'error');
