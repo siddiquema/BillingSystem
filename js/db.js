@@ -84,8 +84,6 @@ async function writeInBatches(ops) {
   }
 }
 
-const MIGRATED_ID = 'universal-exports-main';
-
 /** Copies the old single-business data into a new business. Returns its id, or null if there was nothing. */
 async function migrateLegacy() {
   const legacySettings = await getDoc(doc(db, 'settings', 'business'));
@@ -96,7 +94,7 @@ async function migrateLegacy() {
   const hasData = legacySettings.exists() || Object.values(legacy).some((docs) => docs.length > 0);
   if (!hasData) return null;
 
-  const id = MIGRATED_ID; // fixed id, so a retry overwrites the same records instead of making copies
+  const id = doc(collection(db, 'businesses')).id;
   const profile = {
     ...DEFAULT_SETTINGS,
     ...(legacySettings.exists() ? legacySettings.data() : {}),
@@ -104,23 +102,11 @@ async function migrateLegacy() {
     migratedFrom: 'single-business data',
     createdAt: serverTimestamp(),
   };
-  // Each old record is written on its own, so a record the rules refuse is named on screen
-  // instead of failing the whole copy without a reason.
-  const failed = [];
+  const ops = [{ ref: doc(db, 'businesses', id), data: profile }];
   for (const c of Object.keys(legacy)) {
-    for (const d of legacy[c]) {
-      try {
-        await setDoc(doc(db, 'businesses', id, c, d.id), d.data());
-      } catch (err) {
-        failed.push(`${c}/${d.id} (${err.code || err.message})`);
-      }
-    }
+    for (const d of legacy[c]) ops.push({ ref: doc(db, 'businesses', id, c, d.id), data: d.data() });
   }
-  if (failed.length) {
-    throw new Error(`${failed.length} old record(s) could not be copied, so the new business was not created. Refused: ${failed.slice(0, 15).join(', ')}`);
-  }
-  // The business profile is written last, so the copy is only "done" once every record has been copied.
-  await setDoc(doc(db, 'businesses', id), profile);
+  await writeInBatches(ops);
   return id;
 }
 
